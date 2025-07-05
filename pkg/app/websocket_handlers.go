@@ -96,11 +96,30 @@ func sendLightCommand(nightLightState bool, conn *client.WebsocketConnection) {
 	if nightLightState {
 		nightLight = client.Control_LIGHT_ON
 	}
-	conn.SendRequest(client.RequestType_PUT_CONTROL, &client.Request{
+	
+	awaitResponse := conn.SendRequest(client.RequestType_PUT_CONTROL, &client.Request{
 		Control: &client.Control{
 			NightLight: &nightLight,
 		},
 	})
+	
+	// Wait for camera response with timeout
+	response, err := awaitResponse(10 * time.Second)
+	if err != nil {
+		log.Error().Err(err).Bool("enabled", nightLightState).Msg("Failed to send light command")
+		return
+	}
+	
+	if response.StatusCode != nil && *response.StatusCode != 200 {
+		log.Warn().
+			Int32("status_code", *response.StatusCode).
+			Str("status_message", response.GetStatusMessage()).
+			Bool("enabled", nightLightState).
+			Msg("Light command failed with error status")
+		return
+	}
+	
+	log.Debug().Bool("enabled", nightLightState).Msg("Light command sent successfully")
 }
 
 func processStandby(babyUID string, settings *client.Settings, stateManager *baby.StateManager) {
@@ -112,9 +131,88 @@ func processStandby(babyUID string, settings *client.Settings, stateManager *bab
 }
 
 func sendStandbyCommand(standbyState bool, conn *client.WebsocketConnection) {
-	conn.SendRequest(client.RequestType_PUT_SETTINGS, &client.Request{
+	awaitResponse := conn.SendRequest(client.RequestType_PUT_SETTINGS, &client.Request{
 		Settings: &client.Settings{
 			SleepMode: &standbyState,
 		},
 	})
+	
+	// Wait for camera response with timeout
+	response, err := awaitResponse(10 * time.Second)
+	if err != nil {
+		log.Error().Err(err).Bool("enabled", standbyState).Msg("Failed to send standby command")
+		return
+	}
+	
+	if response.StatusCode != nil && *response.StatusCode != 200 {
+		log.Warn().
+			Int32("status_code", *response.StatusCode).
+			Str("status_message", response.GetStatusMessage()).
+			Bool("enabled", standbyState).
+			Msg("Standby command failed with error status")
+		return
+	}
+	
+	log.Debug().Bool("enabled", standbyState).Msg("Standby command sent successfully")
+}
+
+// sendLightCommandWithHealth - sends light command with health monitoring
+func sendLightCommandWithHealth(nightLightState bool, conn *client.WebsocketConnection) bool {
+	nightLight := client.Control_LIGHT_OFF
+	if nightLightState {
+		nightLight = client.Control_LIGHT_ON
+	}
+	
+	awaitResponse := conn.SendRequest(client.RequestType_PUT_CONTROL, &client.Request{
+		Control: &client.Control{
+			NightLight: &nightLight,
+		},
+	})
+	
+	// Wait for camera response with timeout
+	response, err := awaitResponse(10 * time.Second)
+	if err != nil {
+		log.Error().Err(err).Bool("enabled", nightLightState).Msg("Failed to send light command")
+		return false
+	}
+	
+	if response.StatusCode != nil && *response.StatusCode != 200 {
+		log.Warn().
+			Int32("status_code", *response.StatusCode).
+			Str("status_message", response.GetStatusMessage()).
+			Bool("enabled", nightLightState).
+			Msg("Light command failed with error status")
+		return false
+	}
+	
+	log.Debug().Bool("enabled", nightLightState).Msg("Light command sent successfully")
+	return true
+}
+
+// sendStandbyCommandWithHealth - sends standby command with health monitoring
+func sendStandbyCommandWithHealth(standbyState bool, conn *client.WebsocketConnection) bool {
+	awaitResponse := conn.SendRequest(client.RequestType_PUT_SETTINGS, &client.Request{
+		Settings: &client.Settings{
+			SleepMode: &standbyState,
+		},
+	})
+	
+	// Wait for camera response with timeout
+	response, err := awaitResponse(10 * time.Second)
+	if err != nil {
+		log.Error().Err(err).Bool("enabled", standbyState).Msg("Failed to send standby command")
+		return false
+	}
+	
+	if response.StatusCode != nil && *response.StatusCode != 200 {
+		log.Warn().
+			Int32("status_code", *response.StatusCode).
+			Str("status_message", response.GetStatusMessage()).
+			Bool("enabled", standbyState).
+			Msg("Standby command failed with error status")
+		return false
+	}
+	
+	log.Debug().Bool("enabled", standbyState).Msg("Standby command sent successfully")
+	return true
 }

@@ -27,6 +27,10 @@ type App struct {
 	// Connection registry for routing MQTT commands to the correct baby
 	babyConnections map[string]*client.WebsocketConnection
 	connectionsMutex sync.RWMutex
+	
+	// Connection health tracking
+	controlCommandFailures map[string]int
+	healthMutex sync.RWMutex
 }
 
 // NewApp - constructor
@@ -44,6 +48,7 @@ func NewApp(opts Opts) *App {
 			SessionStore: sessionStore,
 		},
 		babyConnections: make(map[string]*client.WebsocketConnection),
+		controlCommandFailures: make(map[string]int),
 	}
 
 	if opts.MQTT != nil {
@@ -76,6 +81,40 @@ func (app *App) getBabyConnection(babyUID string) *client.WebsocketConnection {
 	return app.babyConnections[babyUID]
 }
 
+// trackControlCommandFailure - increments failure count for a baby's connection
+func (app *App) trackControlCommandFailure(babyUID string) {
+	app.healthMutex.Lock()
+	defer app.healthMutex.Unlock()
+	app.controlCommandFailures[babyUID]++
+	failureCount := app.controlCommandFailures[babyUID]
+	
+	log.Warn().
+		Str("baby_uid", babyUID).
+		Int("failure_count", failureCount).
+		Msg("Control command failure tracked")
+	
+	// If we have too many failures, mark connection as unhealthy
+	if failureCount >= 3 {
+		log.Error().
+			Str("baby_uid", babyUID).
+			Int("failure_count", failureCount).
+			Msg("Too many control command failures, connection may be unhealthy")
+		
+		// Reset the failure count to prevent spam
+		app.controlCommandFailures[babyUID] = 0
+		
+		// Update baby state to trigger reconnection logic
+		app.BabyStateManager.Update(babyUID, *baby.NewState().SetWebsocketAlive(false))
+	}
+}
+
+// trackControlCommandSuccess - resets failure count for a baby's connection
+func (app *App) trackControlCommandSuccess(babyUID string) {
+	app.healthMutex.Lock()
+	defer app.healthMutex.Unlock()
+	app.controlCommandFailures[babyUID] = 0
+}
+
 // Run - application main loop
 func (app *App) Run(ctx utils.GracefulContext) {
 	// Reauthorize if we don't have a token or we assume it is invalid
@@ -96,7 +135,12 @@ func (app *App) Run(ctx utils.GracefulContext) {
 			conn := app.getBabyConnection(babyUID)
 			if conn != nil {
 				log.Debug().Str("baby_uid", babyUID).Bool("enabled", enabled).Msg("Routing light command to baby")
-				sendLightCommand(enabled, conn)
+				success := sendLightCommandWithHealth(enabled, conn)
+				if success {
+					app.trackControlCommandSuccess(babyUID)
+				} else {
+					app.trackControlCommandFailure(babyUID)
+				}
 			} else {
 				log.Warn().Str("baby_uid", babyUID).Msg("No connection found for baby, cannot send light command")
 			}
@@ -106,7 +150,12 @@ func (app *App) Run(ctx utils.GracefulContext) {
 			conn := app.getBabyConnection(babyUID)
 			if conn != nil {
 				log.Debug().Str("baby_uid", babyUID).Bool("enabled", enabled).Msg("Routing standby command to baby")
-				sendStandbyCommand(enabled, conn)
+				success := sendStandbyCommandWithHealth(enabled, conn)
+				if success {
+					app.trackControlCommandSuccess(babyUID)
+				} else {
+					app.trackControlCommandFailure(babyUID)
+				}
 			} else {
 				log.Warn().Str("baby_uid", babyUID).Msg("No connection found for baby, cannot send standby command")
 			}
