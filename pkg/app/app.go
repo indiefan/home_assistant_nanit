@@ -115,6 +115,26 @@ func (app *App) trackControlCommandSuccess(babyUID string) {
 	app.controlCommandFailures[babyUID] = 0
 }
 
+// recoverConnectionHealth - marks a connection as healthy again if it's receiving data
+func (app *App) recoverConnectionHealth(babyUID string) {
+	babyState := app.BabyStateManager.GetBabyState(babyUID)
+	
+	// If connection was marked as unhealthy, but we're receiving sensor data, it's healthy again
+	if babyState.GetIsWebsocketAlive() == false {
+		log.Info().
+			Str("baby_uid", babyUID).
+			Msg("Connection receiving data successfully, marking as healthy again")
+		
+		// Reset failure count and mark connection as alive
+		app.healthMutex.Lock()
+		app.controlCommandFailures[babyUID] = 0
+		app.healthMutex.Unlock()
+		
+		// Update baby state to mark connection as healthy
+		app.BabyStateManager.Update(babyUID, *baby.NewState().SetWebsocketAlive(true))
+	}
+}
+
 // Run - application main loop
 func (app *App) Run(ctx utils.GracefulContext) {
 	// Reauthorize if we don't have a token or we assume it is invalid
@@ -232,10 +252,14 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, c
 		if *m.Type == client.Message_RESPONSE && m.Response != nil {
 			if *m.Response.RequestType == client.RequestType_GET_SENSOR_DATA && len(m.Response.SensorData) > 0 {
 				processSensorData(babyUID, m.Response.SensorData, app.BabyStateManager)
+				// Connection is healthy if receiving sensor data
+				app.recoverConnectionHealth(babyUID)
 			} else if *m.Response.RequestType == client.RequestType_GET_CONTROL && m.Response.Control != nil {
 				processLight(babyUID, m.Response.Control, app.BabyStateManager)
+				app.recoverConnectionHealth(babyUID)
 			} else if *m.Response.RequestType == client.RequestType_GET_SETTINGS && m.Response.Settings != nil {
 				processStandby(babyUID, m.Response.Settings, app.BabyStateManager)
+				app.recoverConnectionHealth(babyUID)
 			}
 		} else
 
@@ -244,10 +268,14 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, c
 		if *m.Type == client.Message_REQUEST && m.Request != nil {
 			if *m.Request.Type == client.RequestType_PUT_SENSOR_DATA && len(m.Request.SensorData_) > 0 {
 				processSensorData(babyUID, m.Request.SensorData_, app.BabyStateManager)
+				// Connection is healthy if receiving sensor data
+				app.recoverConnectionHealth(babyUID)
 			} else if *m.Request.Type == client.RequestType_PUT_CONTROL && m.Request.Control != nil {
 				processLight(babyUID, m.Request.Control, app.BabyStateManager)
+				app.recoverConnectionHealth(babyUID)
 			} else if *m.Request.Type == client.RequestType_PUT_SETTINGS && m.Request.Settings != nil {
 				processStandby(babyUID, m.Request.Settings, app.BabyStateManager)
+				app.recoverConnectionHealth(babyUID)
 			}
 		}
 	})
