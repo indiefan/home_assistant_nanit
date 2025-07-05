@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/indiefan/home_assistant_nanit/pkg/baby"
@@ -12,6 +13,7 @@ import (
 	"github.com/indiefan/home_assistant_nanit/pkg/rtmpserver"
 	"github.com/indiefan/home_assistant_nanit/pkg/session"
 	"github.com/indiefan/home_assistant_nanit/pkg/utils"
+	"github.com/rs/zerolog/log"
 )
 
 // App - application container
@@ -21,6 +23,10 @@ type App struct {
 	BabyStateManager *baby.StateManager
 	RestClient       *client.NanitClient
 	MQTTConnection   *mqtt.Connection
+	
+	// Connection registry for routing MQTT commands to the correct baby
+	babyConnections map[string]*client.WebsocketConnection
+	connectionsMutex sync.RWMutex
 }
 
 // NewApp - constructor
@@ -37,6 +43,7 @@ func NewApp(opts Opts) *App {
 			RefreshToken: opts.NanitCredentials.RefreshToken,
 			SessionStore: sessionStore,
 		},
+		babyConnections: make(map[string]*client.WebsocketConnection),
 	}
 
 	if opts.MQTT != nil {
@@ -44,6 +51,29 @@ func NewApp(opts Opts) *App {
 	}
 
 	return instance
+}
+
+// registerBabyConnection - registers a websocket connection for a specific baby
+func (app *App) registerBabyConnection(babyUID string, conn *client.WebsocketConnection) {
+	app.connectionsMutex.Lock()
+	defer app.connectionsMutex.Unlock()
+	app.babyConnections[babyUID] = conn
+	log.Debug().Str("baby_uid", babyUID).Msg("Registered baby connection")
+}
+
+// unregisterBabyConnection - removes a websocket connection for a specific baby
+func (app *App) unregisterBabyConnection(babyUID string) {
+	app.connectionsMutex.Lock()
+	defer app.connectionsMutex.Unlock()
+	delete(app.babyConnections, babyUID)
+	log.Debug().Str("baby_uid", babyUID).Msg("Unregistered baby connection")
+}
+
+// getBabyConnection - retrieves the websocket connection for a specific baby
+func (app *App) getBabyConnection(babyUID string) *client.WebsocketConnection {
+	app.connectionsMutex.RLock()
+	defer app.connectionsMutex.RUnlock()
+	return app.babyConnections[babyUID]
 }
 
 // Run - application main loop
@@ -59,8 +89,29 @@ func (app *App) Run(ctx utils.GracefulContext) {
 		go rtmpserver.StartRTMPServer(app.Opts.RTMP.ListenAddr, app.BabyStateManager)
 	}
 
-	// MQTT
+	// MQTT - Register global command handlers
 	if app.MQTTConnection != nil {
+		// Register handlers that route commands to the correct baby
+		app.MQTTConnection.RegisterLightHandler(func(babyUID string, enabled bool) {
+			conn := app.getBabyConnection(babyUID)
+			if conn != nil {
+				log.Debug().Str("baby_uid", babyUID).Bool("enabled", enabled).Msg("Routing light command to baby")
+				sendLightCommand(enabled, conn)
+			} else {
+				log.Warn().Str("baby_uid", babyUID).Msg("No connection found for baby, cannot send light command")
+			}
+		})
+		
+		app.MQTTConnection.RegisterStandyHandler(func(babyUID string, enabled bool) {
+			conn := app.getBabyConnection(babyUID)
+			if conn != nil {
+				log.Debug().Str("baby_uid", babyUID).Bool("enabled", enabled).Msg("Routing standby command to baby")
+				sendStandbyCommand(enabled, conn)
+			} else {
+				log.Warn().Str("baby_uid", babyUID).Msg("No connection found for baby, cannot send standby command")
+			}
+		})
+		
 		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
 			app.MQTTConnection.Run(app.BabyStateManager, childCtx)
 		})
@@ -123,6 +174,9 @@ func (app *App) pollMessages(babyUID string, babyStateManager *baby.StateManager
 }
 
 func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, childCtx utils.GracefulContext) {
+	// Register this connection in the connection registry
+	app.registerBabyConnection(babyUID, conn)
+	
 	// Reading sensor data
 	conn.RegisterMessageHandler(func(m *client.Message, conn *client.WebsocketConnection) {
 		// Sensor request initiated by us on start (or some other client, we don't care)
@@ -148,15 +202,6 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, c
 			}
 		}
 	})
-
-	if app.Opts.MQTT != nil && app.MQTTConnection != nil {
-		app.MQTTConnection.RegisterLightHandler(func(enabled bool) {
-			sendLightCommand(enabled, conn)
-		})
-		app.MQTTConnection.RegisterStandyHandler(func(enabled bool) {
-			sendStandbyCommand(enabled, conn)
-		})
-	}
 
 	// Get the initial state of the light
 	conn.SendRequest(client.RequestType_GET_CONTROL, &client.Request{GetControl_: &client.GetControl{
@@ -224,6 +269,10 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, c
 	}
 
 	<-childCtx.Done()
+	
+	// Unregister this connection from the connection registry
+	app.unregisterBabyConnection(babyUID)
+	
 	if cleanup != nil {
 		cleanup()
 	}
