@@ -24,4 +24,7 @@ RUN mkdir -p /data && \
     chmod +x /app/scripts/*.sh
 
 WORKDIR /app
+EXPOSE 1935 8080
+HEALTHCHECK --interval=180s --timeout=5s --start-period=60s --retries=2 \
+  CMD curl -f http://localhost:8080/health || exit 1
 ENTRYPOINT ["/app/bin/nanit"]

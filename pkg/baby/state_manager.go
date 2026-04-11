@@ -77,6 +77,18 @@ func (manager *StateManager) GetBabyState(babyUID string) *State {
 	return &babyState
 }
 
+// GetAllBabyStates - returns a copy of all baby states
+func (manager *StateManager) GetAllBabyStates() map[string]State {
+	manager.stateMutex.RLock()
+	defer manager.stateMutex.RUnlock()
+
+	result := make(map[string]State, len(manager.babiesByUID))
+	for uid, state := range manager.babiesByUID {
+		result[uid] = state
+	}
+	return result
+}
+
 func (manager *StateManager) NotifyMotionSubscribers(babyUID string, time time.Time) {
 	timestamp := new(int32)
 	*timestamp = int32(time.Unix())

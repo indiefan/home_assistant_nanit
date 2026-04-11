@@ -59,6 +59,9 @@ func (app *App) Run(ctx utils.GracefulContext) {
 		go rtmpserver.StartRTMPServer(app.Opts.RTMP.ListenAddr, app.BabyStateManager)
 	}
 
+	// Health endpoint for Docker HEALTHCHECK
+	go startHealthServer(app.BabyStateManager)
+
 	// MQTT
 	if app.MQTTConnection != nil {
 		ctx.RunAsChild(func(childCtx utils.GracefulContext) {

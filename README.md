@@ -1,6 +1,13 @@
 # Background
 
-This is a fork of a no-longer-maintained project (https://gitlab.com/adam.stanek/nanit) with added support for Nanit's (now required) 2FA authentication.
+This is a fork of [indiefan/home_assistant_nanit](https://github.com/indiefan/home_assistant_nanit), which is itself a fork of the original [nanit project](https://gitlab.com/adam.stanek/nanit) by Adam Stanek. Credit to both for the foundational work.
+
+## What this fork changes
+
+- **Automatic stream recovery on reconnection**: The upstream container maintains a websocket to Nanit's cloud and asks the camera to push its RTMP stream locally. After websocket disconnections, it would reconnect but never re-request the stream — leaving the RTMP server running with no publisher. This fork resets stream state on disconnect so the stream is always re-requested after reconnection.
+- **Health endpoint**: Adds an HTTP health endpoint on port 8080 (`/health`) that reports whether the websocket is connected and the RTMP stream is alive. Used by the Docker HEALTHCHECK to auto-restart the container if the stream dies.
+- **Docker HEALTHCHECK**: The Dockerfile includes a built-in health check (every 3 minutes, 2 retries) so Docker's restart policy can recover from any failure mode automatically.
+- **Bugfix**: Fixed a nil pointer dereference in `GetIsWebsocketAlive()` where it checked `StreamState` instead of `IsWebsocketAlive`.
 
 # Installation (Docker)
 
@@ -8,7 +15,7 @@ This is a fork of a no-longer-maintained project (https://gitlab.com/adam.stanek
 
 While it is possible to build the image locally from the included Dockerfile, it is recommended to install and update by pulling the official image directly from Docker Hub. To pull the image manually without running the container, run:
 
-`docker pull indiefan/nanit`
+`docker pull ghcr.io/stuart22/home_assistant_nanit`
 
 ## Authentication
 
@@ -18,7 +25,7 @@ Because Nanit requires 2FA authentication, before we can start we need to acquir
 
 Run the bundled init-nanit.sh utility directly via the Docker command line to acquire the token (replace `/path/to/data` with the local path you'd like the container to use for storing session data):
 
-`docker run -it -v /path/to/data:/data --entrypoint=/app/scripts/init-nanit.sh indiefan/nanit`
+`docker run -it -v /path/to/data:/data --entrypoint=/app/scripts/init-nanit.sh ghcr.io/stuart22/home_assistant_nanit`
 
 ** Important Note regarding Security**
 The refresh token provides complete access to your Nanit account without requiring any additional account information, so be sure to protect your system from access by unauthorized parties, and proceed at your own risk.
@@ -38,7 +45,7 @@ docker run \
   -e NANIT_RTMP_ADDR=xxx.xxx.xxx.xxx:1935 \
   -e NANIT_LOG_LEVEL=trace \
   -p 1935:1935 \
-  indiefan/nanit
+  ghcr.io/stuart22/home_assistant_nanit
 ```
 
 If this is your initial run, you may want to omit the `-d` flag so you can observe the output to find your `baby_uid` (which will be needed later if you plan on connecting anything to the feed, like Home Assistant). After getting the baby id (which won't change) you can stop the container and restart it with the `-d` flag.

@@ -144,7 +144,13 @@ func (manager *WebsocketConnectionManager) run(attempt utils.AttemptContext) {
 	// Handle lost connection
 	socket.OnDisconnected = func(err error, socket gowebsocket.Socket) {
 		once.Do(func() {
-			manager.BabyStateManager.Update(manager.BabyUID, *baby.NewState().SetWebsocketAlive(false))
+			// Reset stream state so reconnection will re-request local streaming.
+			// Without this, StreamState stays "Alive" from the previous connection
+			// and the stream request is skipped after reconnection.
+			manager.BabyStateManager.Update(manager.BabyUID, *baby.NewState().
+				SetWebsocketAlive(false).
+				SetStreamState(baby.StreamState_Unknown).
+				SetStreamRequestState(baby.StreamRequestState_NotRequested))
 
 			if err != nil {
 				log.Error().Err(err).Msg("Disconnected from server")
