@@ -10,7 +10,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-const healthGracePeriod = 10 * time.Minute
+const healthGracePeriod = 3 * time.Minute
 
 func startHealthServer(babyStateManager *baby.StateManager) {
 	var mu sync.Mutex
