@@ -83,6 +83,15 @@ func (app *App) Run(ctx utils.GracefulContext) {
 
 	// MQTT
 	if app.MQTTConnection != nil {
+		// Register babies for MQTT discovery
+		for _, babyInfo := range app.SessionStore.Session.Babies {
+			name := babyInfo.Name
+			if name == "" {
+				name = babyInfo.UID
+			}
+			app.MQTTConnection.RegisterBaby(babyInfo.UID, name)
+		}
+
 		// Register global MQTT command handlers (routes to correct baby via registry)
 		app.MQTTConnection.RegisterLightHandler(func(babyUID string, enabled bool) {
 			app.sendLightCommandWithReset(babyUID, enabled)

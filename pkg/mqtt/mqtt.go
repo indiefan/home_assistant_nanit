@@ -18,6 +18,12 @@ type SendBrightnessCommandHandler func(babyUID string, brightness int32)
 type SendPlaybackCommandHandler func(babyUID string, action string, soundtrack string, duration int32)
 type SendVolumeCommandHandler func(babyUID string, volume int32)
 
+// BabyInfo holds basic info for discovery registration
+type BabyInfo struct {
+	UID  string
+	Name string
+}
+
 // Connection - MQTT context
 type Connection struct {
 	Opts                         Opts
@@ -28,6 +34,7 @@ type Connection struct {
 	sendBrightnessCommandHandler SendBrightnessCommandHandler
 	sendPlaybackCommandHandler   SendPlaybackCommandHandler
 	sendVolumeCommandHandler     SendVolumeCommandHandler
+	babies                       []BabyInfo
 }
 
 // NewConnection - constructor
@@ -81,6 +88,11 @@ func (conn *Connection) RegisterPlaybackHandler(handler SendPlaybackCommandHandl
 
 func (conn *Connection) RegisterVolumeHandler(handler SendVolumeCommandHandler) {
 	conn.sendVolumeCommandHandler = handler
+}
+
+// RegisterBaby registers a baby for MQTT discovery
+func (conn *Connection) RegisterBaby(uid string, name string) {
+	conn.babies = append(conn.babies, BabyInfo{UID: uid, Name: name})
 }
 
 func (conn *Connection) subscribeToLightCommand() {
@@ -275,6 +287,14 @@ func runMqtt(conn *Connection, attempt utils.AttemptContext) {
 			publish("is_stream_alive", *state.StreamState == baby.StreamState_Alive)
 		}
 	})
+
+	// Publish MQTT discovery configs
+	if conn.Opts.DiscoveryEnabled {
+		discoveryPublisher := NewDiscoveryPublisher(conn.client, conn.Opts.TopicPrefix, conn.Opts.RTMPAddr)
+		for _, b := range conn.babies {
+			discoveryPublisher.PublishDiscovery(b.UID, b.Name)
+		}
+	}
 
 	// Subscribe to command topics
 	conn.subscribeToLightCommand()
