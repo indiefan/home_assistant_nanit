@@ -27,6 +27,9 @@ type PerseverenceOpts struct {
 
 	// RunnerID - optional string name for the runner for debugging purposes
 	RunnerID string
+
+	// ShouldSkipCooldown - optional callback that returns true to skip cooldown (e.g. for forced reconnects)
+	ShouldSkipCooldown func() bool
 }
 
 var lastPerseveranceRunnerID int32 = 0
@@ -69,7 +72,10 @@ func RunWithPerseverance(handler func(AttemptContext), ctx GracefulContext, opts
 
 			sublog.Trace().Err(err).Msg("Attempt finished with error")
 
-			if opts.ResetThreshold > 0 && timeTaken > opts.ResetThreshold {
+			if opts.ShouldSkipCooldown != nil && opts.ShouldSkipCooldown() {
+				sublog.Trace().Msg("Cooldown skipped (forced reconnect)")
+				timer.Reset(0)
+			} else if opts.ResetThreshold > 0 && timeTaken > opts.ResetThreshold {
 				sublog.Trace().Msgf("Previous attempt was %v ago, resetting tries", timeTaken)
 				try = 1
 				timer.Reset(0)

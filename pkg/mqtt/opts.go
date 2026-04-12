@@ -8,5 +8,7 @@ type Opts struct {
 	Username string
 	Password string
 
-	TopicPrefix string
+	TopicPrefix      string
+	DiscoveryEnabled bool
+	RTMPAddr         string
 }

@@ -33,6 +33,9 @@ type WebsocketConnectionManager struct {
 	mu               sync.RWMutex
 	readyState       *readyState
 	readySubscribers []WebsocketConnectionHandler
+
+	forcedMutex      sync.RWMutex
+	forcedReconnect  bool
 }
 
 // NewWebsocketConnectionManager - constructor
@@ -77,6 +80,22 @@ func (manager *WebsocketConnectionManager) WithReadyConnection(handler Websocket
 	}
 }
 
+// ForceReconnect - forces an immediate websocket reconnection (skips cooldown)
+func (manager *WebsocketConnectionManager) ForceReconnect() {
+	manager.forcedMutex.Lock()
+	manager.forcedReconnect = true
+	manager.forcedMutex.Unlock()
+
+	manager.mu.RLock()
+	readyState := manager.readyState
+	manager.mu.RUnlock()
+
+	if readyState != nil && readyState.Connection != nil {
+		log.Info().Str("baby_uid", manager.BabyUID).Msg("Force reconnecting websocket")
+		readyState.Connection.Close()
+	}
+}
+
 // RunWithinContext - starts websocket connection attempt loop
 func (manager *WebsocketConnectionManager) RunWithinContext(ctx utils.GracefulContext) {
 	utils.RunWithPerseverance(manager.run, ctx, utils.PerseverenceOpts{
@@ -89,10 +108,21 @@ func (manager *WebsocketConnectionManager) RunWithinContext(ctx utils.GracefulCo
 			15 * time.Minute,
 			1 * time.Hour,
 		},
+		ShouldSkipCooldown: func() bool {
+			manager.forcedMutex.RLock()
+			forced := manager.forcedReconnect
+			manager.forcedMutex.RUnlock()
+			return forced
+		},
 	})
 }
 
 func (manager *WebsocketConnectionManager) run(attempt utils.AttemptContext) {
+	// Reset forced reconnect flag
+	manager.forcedMutex.Lock()
+	manager.forcedReconnect = false
+	manager.forcedMutex.Unlock()
+
 	// Reauthorize if it is not a first try or we assume we don't have a valid token
 	manager.API.MaybeAuthorize(attempt.GetTry() > 1)
 

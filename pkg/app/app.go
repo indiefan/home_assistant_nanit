@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/indiefan/home_assistant_nanit/pkg/baby"
@@ -12,7 +13,12 @@ import (
 	"github.com/indiefan/home_assistant_nanit/pkg/rtmpserver"
 	"github.com/indiefan/home_assistant_nanit/pkg/session"
 	"github.com/indiefan/home_assistant_nanit/pkg/utils"
+	"github.com/rs/zerolog/log"
 )
+
+type commandRetry struct {
+	Command func(conn *client.WebsocketConnection)
+}
 
 // App - application container
 type App struct {
@@ -21,6 +27,15 @@ type App struct {
 	BabyStateManager *baby.StateManager
 	RestClient       *client.NanitClient
 	MQTTConnection   *mqtt.Connection
+
+	babyConnectionsMu sync.RWMutex
+	babyConnections   map[string]*client.WebsocketConnection
+
+	babyManagersMu sync.RWMutex
+	babyManagers   map[string]*client.WebsocketConnectionManager
+
+	pendingRetriesMu sync.Mutex
+	pendingRetries   map[string]commandRetry
 }
 
 // NewApp - constructor
@@ -37,6 +52,9 @@ func NewApp(opts Opts) *App {
 			RefreshToken: opts.NanitCredentials.RefreshToken,
 			SessionStore: sessionStore,
 		},
+		babyConnections: make(map[string]*client.WebsocketConnection),
+		babyManagers:    make(map[string]*client.WebsocketConnectionManager),
+		pendingRetries:  make(map[string]commandRetry),
 	}
 
 	if opts.MQTT != nil {
@@ -65,6 +83,14 @@ func (app *App) Run(ctx utils.GracefulContext) {
 
 	// MQTT
 	if app.MQTTConnection != nil {
+		// Register global MQTT command handlers (routes to correct baby via registry)
+		app.MQTTConnection.RegisterLightHandler(func(babyUID string, enabled bool) {
+			app.sendLightCommandWithReset(babyUID, enabled)
+		})
+		app.MQTTConnection.RegisterStandbyHandler(func(babyUID string, enabled bool) {
+			app.sendStandbyCommandWithReset(babyUID, enabled)
+		})
+
 		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
 			app.MQTTConnection.Run(app.BabyStateManager, childCtx)
 		})
@@ -86,17 +112,21 @@ func (app *App) Run(ctx utils.GracefulContext) {
 	<-ctx.Done()
 }
 
-func (app *App) handleBaby(baby baby.Baby, ctx utils.GracefulContext) {
+func (app *App) handleBaby(b baby.Baby, ctx utils.GracefulContext) {
 	if app.Opts.RTMP != nil || app.MQTTConnection != nil {
 		// Websocket connection
-		ws := client.NewWebsocketConnectionManager(baby.UID, baby.CameraUID, app.SessionStore.Session, app.RestClient, app.BabyStateManager)
+		ws := client.NewWebsocketConnectionManager(b.UID, b.CameraUID, app.SessionStore.Session, app.RestClient, app.BabyStateManager)
+
+		app.registerBabyManager(b.UID, ws)
 
 		ws.WithReadyConnection(func(conn *client.WebsocketConnection, childCtx utils.GracefulContext) {
-			app.runWebsocket(baby.UID, conn, childCtx)
+			app.registerBabyConnection(b.UID, conn)
+			app.runWebsocket(b.UID, conn, childCtx)
+			app.unregisterBabyConnection(b.UID)
 		})
 
 		if app.Opts.EventPolling.Enabled {
-			go app.pollMessages(baby.UID, app.BabyStateManager)
+			go app.pollMessages(b.UID, app.BabyStateManager)
 		}
 
 		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
@@ -127,6 +157,9 @@ func (app *App) pollMessages(babyUID string, babyStateManager *baby.StateManager
 }
 
 func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, childCtx utils.GracefulContext) {
+	// Process any pending retries from failed commands
+	app.processPendingRetries(babyUID, conn)
+
 	// Reading sensor data
 	conn.RegisterMessageHandler(func(m *client.Message, conn *client.WebsocketConnection) {
 		// Sensor request initiated by us on start (or some other client, we don't care)
@@ -153,15 +186,6 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, c
 		}
 	})
 
-	if app.Opts.MQTT != nil && app.MQTTConnection != nil {
-		app.MQTTConnection.RegisterLightHandler(func(enabled bool) {
-			sendLightCommand(enabled, conn)
-		})
-		app.MQTTConnection.RegisterStandyHandler(func(enabled bool) {
-			sendStandbyCommand(enabled, conn)
-		})
-	}
-
 	// Get the initial state of the light
 	conn.SendRequest(client.RequestType_GET_CONTROL, &client.Request{GetControl_: &client.GetControl{
 		NightLight: utils.ConstRefBool(true),
@@ -173,20 +197,6 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, c
 			All: utils.ConstRefBool(true),
 		},
 	})
-
-	// Ask for status
-	// conn.SendRequest(client.RequestType_GET_STATUS, &client.Request{
-	// 	GetStatus_: &client.GetStatus{
-	// 		All: utils.ConstRefBool(true),
-	// 	},
-	// })
-
-	// Ask for logs
-	// conn.SendRequest(client.RequestType_GET_LOGS, &client.Request{
-	// 	GetLogs: &client.GetLogs{
-	// 		Url: utils.ConstRefStr("http://192.168.3.234:8080/log"),
-	// 	},
-	// })
 
 	var cleanup func()
 
@@ -244,4 +254,81 @@ func (app *App) getLocalStreamURL(babyUID string) string {
 	}
 
 	return ""
+}
+
+// Connection registry methods
+
+func (app *App) registerBabyConnection(babyUID string, conn *client.WebsocketConnection) {
+	app.babyConnectionsMu.Lock()
+	app.babyConnections[babyUID] = conn
+	app.babyConnectionsMu.Unlock()
+	log.Debug().Str("baby_uid", babyUID).Msg("Registered baby connection")
+}
+
+func (app *App) unregisterBabyConnection(babyUID string) {
+	app.babyConnectionsMu.Lock()
+	delete(app.babyConnections, babyUID)
+	app.babyConnectionsMu.Unlock()
+	log.Debug().Str("baby_uid", babyUID).Msg("Unregistered baby connection")
+}
+
+func (app *App) getBabyConnection(babyUID string) *client.WebsocketConnection {
+	app.babyConnectionsMu.RLock()
+	conn := app.babyConnections[babyUID]
+	app.babyConnectionsMu.RUnlock()
+	return conn
+}
+
+// Manager registry methods
+
+func (app *App) registerBabyManager(babyUID string, manager *client.WebsocketConnectionManager) {
+	app.babyManagersMu.Lock()
+	app.babyManagers[babyUID] = manager
+	app.babyManagersMu.Unlock()
+}
+
+func (app *App) getBabyManager(babyUID string) *client.WebsocketConnectionManager {
+	app.babyManagersMu.RLock()
+	manager := app.babyManagers[babyUID]
+	app.babyManagersMu.RUnlock()
+	return manager
+}
+
+// Pending retry methods
+
+func (app *App) shouldAttemptReset(babyUID string) bool {
+	app.pendingRetriesMu.Lock()
+	defer app.pendingRetriesMu.Unlock()
+	// Don't queue more retries if we already have one pending for this baby
+	for key := range app.pendingRetries {
+		if strings.HasPrefix(key, babyUID+":") {
+			return false
+		}
+	}
+	return true
+}
+
+func (app *App) addPendingRetry(babyUID string, commandType string, command func(conn *client.WebsocketConnection)) {
+	key := fmt.Sprintf("%s:%s", babyUID, commandType)
+	app.pendingRetriesMu.Lock()
+	app.pendingRetries[key] = commandRetry{Command: command}
+	app.pendingRetriesMu.Unlock()
+	log.Debug().Str("baby_uid", babyUID).Str("command", commandType).Msg("Queued command for retry after reconnect")
+}
+
+func (app *App) processPendingRetries(babyUID string, conn *client.WebsocketConnection) {
+	app.pendingRetriesMu.Lock()
+	var retries []commandRetry
+	for key, retry := range app.pendingRetries {
+		if strings.HasPrefix(key, babyUID+":") {
+			retries = append(retries, retry)
+			delete(app.pendingRetries, key)
+		}
+	}
+	app.pendingRetriesMu.Unlock()
+
+	for _, retry := range retries {
+		log.Debug().Str("baby_uid", babyUID).Msg("Processing pending retry after reconnect")
+		retry.Command(conn)
+	}
 }

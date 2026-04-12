@@ -14,6 +14,7 @@ type Opts struct {
 	MQTT             *mqtt.Opts
 	RTMP             *RTMPOpts
 	EventPolling     EventPollingOpts
+	WebSocketReset   WebSocketResetOpts
 }
 
 // NanitCredentials - user credentials for Nanit account
@@ -43,4 +44,10 @@ type EventPollingOpts struct {
 	Enabled         bool
 	PollingInterval time.Duration
 	MessageTimeout  time.Duration
+}
+
+// WebSocketResetOpts - options for auto-reconnecting websocket on failed MQTT commands
+type WebSocketResetOpts struct {
+	Enabled        bool
+	CommandTimeout time.Duration
 }

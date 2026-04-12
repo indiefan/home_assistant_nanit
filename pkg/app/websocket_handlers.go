@@ -103,6 +103,47 @@ func sendLightCommand(nightLightState bool, conn *client.WebsocketConnection) {
 	})
 }
 
+func sendLightCommandWithTimeout(nightLightState bool, conn *client.WebsocketConnection, timeout time.Duration) error {
+	nightLight := client.Control_LIGHT_OFF
+	if nightLightState {
+		nightLight = client.Control_LIGHT_ON
+	}
+	awaitResponse := conn.SendRequest(client.RequestType_PUT_CONTROL, &client.Request{
+		Control: &client.Control{
+			NightLight: &nightLight,
+		},
+	})
+	_, err := awaitResponse(timeout)
+	return err
+}
+
+func (app *App) sendLightCommandWithReset(babyUID string, nightLightState bool) {
+	conn := app.getBabyConnection(babyUID)
+	if conn == nil {
+		log.Warn().Str("baby_uid", babyUID).Msg("No active connection for baby, cannot send light command")
+		return
+	}
+
+	if !app.Opts.WebSocketReset.Enabled {
+		sendLightCommand(nightLightState, conn)
+		return
+	}
+
+	err := sendLightCommandWithTimeout(nightLightState, conn, app.Opts.WebSocketReset.CommandTimeout)
+	if err != nil {
+		log.Warn().Str("baby_uid", babyUID).Err(err).Msg("Light command failed, attempting websocket reset")
+		if app.shouldAttemptReset(babyUID) {
+			app.addPendingRetry(babyUID, "light", func(c *client.WebsocketConnection) {
+				sendLightCommand(nightLightState, c)
+			})
+			manager := app.getBabyManager(babyUID)
+			if manager != nil {
+				manager.ForceReconnect()
+			}
+		}
+	}
+}
+
 func processStandby(babyUID string, settings *client.Settings, stateManager *baby.StateManager) {
 	if settings.SleepMode != nil {
 		stateUpdate := baby.State{}
@@ -117,4 +158,41 @@ func sendStandbyCommand(standbyState bool, conn *client.WebsocketConnection) {
 			SleepMode: &standbyState,
 		},
 	})
+}
+
+func sendStandbyCommandWithTimeout(standbyState bool, conn *client.WebsocketConnection, timeout time.Duration) error {
+	awaitResponse := conn.SendRequest(client.RequestType_PUT_SETTINGS, &client.Request{
+		Settings: &client.Settings{
+			SleepMode: &standbyState,
+		},
+	})
+	_, err := awaitResponse(timeout)
+	return err
+}
+
+func (app *App) sendStandbyCommandWithReset(babyUID string, standbyState bool) {
+	conn := app.getBabyConnection(babyUID)
+	if conn == nil {
+		log.Warn().Str("baby_uid", babyUID).Msg("No active connection for baby, cannot send standby command")
+		return
+	}
+
+	if !app.Opts.WebSocketReset.Enabled {
+		sendStandbyCommand(standbyState, conn)
+		return
+	}
+
+	err := sendStandbyCommandWithTimeout(standbyState, conn, app.Opts.WebSocketReset.CommandTimeout)
+	if err != nil {
+		log.Warn().Str("baby_uid", babyUID).Err(err).Msg("Standby command failed, attempting websocket reset")
+		if app.shouldAttemptReset(babyUID) {
+			app.addPendingRetry(babyUID, "standby", func(c *client.WebsocketConnection) {
+				sendStandbyCommand(standbyState, c)
+			})
+			manager := app.getBabyManager(babyUID)
+			if manager != nil {
+				manager.ForceReconnect()
+			}
+		}
+	}
 }

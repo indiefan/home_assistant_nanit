@@ -39,6 +39,13 @@ func NewWebsocketConnection(socket *gowebsocket.Socket) *WebsocketConnection {
 	}
 }
 
+// Close - closes the underlying websocket connection
+func (conn *WebsocketConnection) Close() {
+	if conn.socket != nil {
+		conn.socket.Close()
+	}
+}
+
 // RegisterMessageHandler - registers handler which will be called whenever new message is received
 func (conn *WebsocketConnection) RegisterMessageHandler(handler WebsocketMessageHandler) {
 	conn.msgHandlersMu.Lock()

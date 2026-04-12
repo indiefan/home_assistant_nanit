@@ -11,8 +11,8 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-type SendLightCommandHandler func(nightLightState bool)
-type SendStandbyCommandHandler func(standbyState bool)
+type SendLightCommandHandler func(babyUID string, nightLightState bool)
+type SendStandbyCommandHandler func(babyUID string, standbyState bool)
 
 // Connection - MQTT context
 type Connection struct {
@@ -67,7 +67,7 @@ func (conn *Connection) subscribeToLightCommand() {
 		Msg("Subscribing to command topic")
 
 	lightMessageHandler := func(mqttConn MQTT.Client, msg MQTT.Message) {
-		// Extract baby UID and command from topic
+		// Extract baby UID from topic
 		parts := strings.Split(msg.Topic(), "/")
 		if len(parts) < 4 {
 			log.Error().Str("topic", msg.Topic()).Msg("Invalid command topic format")
@@ -75,24 +75,19 @@ func (conn *Connection) subscribeToLightCommand() {
 		}
 
 		babyUID := parts[2]
-		command := parts[4]
 
 		// Validate baby UID
 		baby.EnsureValidBabyUID(babyUID)
 
-		// Handle different commands
-		switch command {
-		case "switch":
-			enabled := string(msg.Payload()) == "true"
-			log.Debug().
-				Str("baby", babyUID).
-				Bool("enabled", enabled).
-				Str("payload", string(msg.Payload())).
-				Msg("Received light command")
+		enabled := string(msg.Payload()) == "true"
+		log.Debug().
+			Str("baby", babyUID).
+			Bool("enabled", enabled).
+			Str("payload", string(msg.Payload())).
+			Msg("Received light command")
 
-			conn.sendLightCommandHandler(enabled)
-		default:
-			log.Warn().Str("command", command).Msg("Unknown command received")
+		if conn.sendLightCommandHandler != nil {
+			conn.sendLightCommandHandler(babyUID, enabled)
 		}
 	}
 
@@ -101,7 +96,7 @@ func (conn *Connection) subscribeToLightCommand() {
 	}
 }
 
-func (conn *Connection) RegisterStandyHandler(sendStandbyCommandHandler SendStandbyCommandHandler) {
+func (conn *Connection) RegisterStandbyHandler(sendStandbyCommandHandler SendStandbyCommandHandler) {
 	conn.sendStandbyCommandHandler = sendStandbyCommandHandler
 }
 
@@ -112,7 +107,7 @@ func (conn *Connection) subscribeToStandbyCommand() {
 		Msg("Subscribing to command topic")
 
 	standbyMessageHandler := func(mqttConn MQTT.Client, msg MQTT.Message) {
-		// Extract baby UID and command from topic
+		// Extract baby UID from topic
 		parts := strings.Split(msg.Topic(), "/")
 		if len(parts) < 4 {
 			log.Error().Str("topic", msg.Topic()).Msg("Invalid command topic format")
@@ -120,30 +115,38 @@ func (conn *Connection) subscribeToStandbyCommand() {
 		}
 
 		babyUID := parts[2]
-		command := parts[4]
 
 		// Validate baby UID
 		baby.EnsureValidBabyUID(babyUID)
 
-		// Handle different commands
-		switch command {
-		case "switch":
-			enabled := string(msg.Payload()) == "true"
-			log.Debug().
-				Str("baby", babyUID).
-				Bool("enabled", enabled).
-				Str("payload", string(msg.Payload())).
-				Msg("Received standby command")
+		enabled := string(msg.Payload()) == "true"
+		log.Debug().
+			Str("baby", babyUID).
+			Bool("enabled", enabled).
+			Str("payload", string(msg.Payload())).
+			Msg("Received standby command")
 
-			conn.sendStandbyCommandHandler(enabled)
-		default:
-			log.Warn().Str("command", command).Msg("Unknown command received")
+		if conn.sendStandbyCommandHandler != nil {
+			conn.sendStandbyCommandHandler(babyUID, enabled)
 		}
 	}
 
 	if token := conn.client.Subscribe(commandTopic, 0, standbyMessageHandler); token.Wait() && token.Error() != nil {
 		log.Error().Err(token.Error()).Str("topic", commandTopic).Msg("Failed to subscribe to command topic")
 	}
+}
+
+// Publish - publishes a message to an MQTT topic
+func (conn *Connection) Publish(topic string, payload interface{}) {
+	token := conn.client.Publish(topic, 0, false, fmt.Sprintf("%v", payload))
+	if token.Wait(); token.Error() != nil {
+		log.Error().Err(token.Error()).Str("topic", topic).Msg("Unable to publish MQTT message")
+	}
+}
+
+// GetClient - returns the underlying MQTT client
+func (conn *Connection) GetClient() MQTT.Client {
+	return conn.client
 }
 
 func runMqtt(conn *Connection, attempt utils.AttemptContext) {
