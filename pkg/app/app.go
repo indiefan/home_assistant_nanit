@@ -56,7 +56,8 @@ func (app *App) Run(ctx utils.GracefulContext) {
 
 	// RTMP
 	if app.Opts.RTMP != nil {
-		go rtmpserver.StartRTMPServer(app.Opts.RTMP.ListenAddr, app.BabyStateManager)
+		rtmpServer := rtmpserver.NewRTMPServer(app.BabyStateManager)
+		go rtmpServer.Run(app.Opts.RTMP.ListenAddr)
 	}
 
 	// Health endpoint for Docker HEALTHCHECK
