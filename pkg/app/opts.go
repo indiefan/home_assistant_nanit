@@ -15,6 +15,7 @@ type Opts struct {
 	RTMP             *RTMPOpts
 	EventPolling     EventPollingOpts
 	WebSocketReset   WebSocketResetOpts
+	Notifications    NotificationOpts
 }
 
 // NanitCredentials - user credentials for Nanit account
@@ -50,4 +51,15 @@ type EventPollingOpts struct {
 type WebSocketResetOpts struct {
 	Enabled        bool
 	CommandTimeout time.Duration
+}
+
+// NotificationOpts - options for the notification polling system
+type NotificationOpts struct {
+	Enabled                bool
+	PollInterval           time.Duration
+	Jitter                 float64
+	MaxBackoff             time.Duration
+	EnableSleepTracking    bool
+	SleepEventPollInterval time.Duration
+	StatsPollInterval      time.Duration
 }

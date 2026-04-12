@@ -67,6 +67,19 @@ func main() {
 		}
 	}
 
+	if utils.EnvVarBool("NANIT_NOTIFICATIONS_ENABLED", false) {
+		opts.Notifications = app.NotificationOpts{
+			Enabled:                true,
+			PollInterval:           utils.EnvVarSeconds("NANIT_NOTIFICATIONS_POLL_INTERVAL", 10*time.Second),
+			Jitter:                 0.3,
+			MaxBackoff:             utils.EnvVarSeconds("NANIT_NOTIFICATIONS_MAX_BACKOFF", 300*time.Second),
+			EnableSleepTracking:    utils.EnvVarBool("NANIT_SLEEP_TRACKING_ENABLED", true),
+			SleepEventPollInterval: utils.EnvVarSeconds("NANIT_SLEEP_EVENT_POLL_INTERVAL", 30*time.Second),
+			StatsPollInterval:      utils.EnvVarSeconds("NANIT_STATS_POLL_INTERVAL", 60*time.Second),
+		}
+		log.Info().Msgf("Notifications enabled with poll interval %v", opts.Notifications.PollInterval)
+	}
+
 	if opts.EventPolling.Enabled {
 		log.Info().Msgf("Event polling enabled with an interval of %v", opts.EventPolling.PollingInterval)
 	}

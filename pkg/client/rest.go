@@ -192,6 +192,41 @@ func (c *NanitClient) FetchAuthorized(req *http.Request, data interface{}) {
 	log.Fatal().Msg("Unable to make request due failed authorization (2 attempts).")
 }
 
+// TryFetchAuthorized - makes authorized http request, returns error instead of calling log.Fatal
+func (c *NanitClient) TryFetchAuthorized(req *http.Request, data interface{}) error {
+	for i := 0; i < 2; i++ {
+		if c.SessionStore.Session.AuthToken != "" {
+			req.Header.Set("Authorization", c.SessionStore.Session.AuthToken)
+
+			res, clientErr := myClient.Do(req)
+			if clientErr != nil {
+				return fmt.Errorf("HTTP request failed: %w", clientErr)
+			}
+
+			defer res.Body.Close()
+
+			if res.StatusCode != 401 {
+				if res.StatusCode != 200 {
+					return fmt.Errorf("server responded with status code %d", res.StatusCode)
+				}
+
+				jsonErr := json.NewDecoder(res.Body).Decode(data)
+				if jsonErr != nil {
+					return fmt.Errorf("unable to decode response: %w", jsonErr)
+				}
+
+				return nil
+			}
+
+			log.Info().Msg("Token might be expired. Will try to re-authenticate.")
+		}
+
+		c.Authorize()
+	}
+
+	return fmt.Errorf("unable to make request due to failed authorization (2 attempts)")
+}
+
 // FetchBabies - fetches baby list
 func (c *NanitClient) FetchBabies() []baby.Baby {
 	log.Info().Msg("Fetching babies list")
@@ -273,4 +308,101 @@ func (c *NanitClient) FetchNewMessages(babyUID string, defaultMessageTimeout tim
 	log.Debug().Msgf("%+v\n", filteredMessages)
 
 	return filteredMessages
+}
+
+// -- Notification API methods --
+
+// LastEventResponse holds the response from the last event API
+type LastEventResponse struct {
+	Event *NotificationEventData `json:"event"`
+}
+
+// NotificationEventData represents a notification event from the Nanit API
+type NotificationEventData struct {
+	ID        int                    `json:"id"`
+	BabyUID   string                 `json:"baby_uid"`
+	Type      string                 `json:"type"`
+	Time      string                 `json:"time"`
+	CreatedAt string                 `json:"created_at"`
+	Data      map[string]interface{} `json:"data"`
+}
+
+// FetchLastEvent fetches the most recent notification event for a baby
+func (c *NanitClient) FetchLastEvent(babyUID string) (*NotificationEventData, error) {
+	req, reqErr := http.NewRequest("GET", fmt.Sprintf("https://api.nanit.com/babies/%s/events/last", babyUID), nil)
+	if reqErr != nil {
+		return nil, fmt.Errorf("unable to create request: %w", reqErr)
+	}
+
+	data := new(LastEventResponse)
+	err := c.TryFetchAuthorized(req, data)
+	if err != nil {
+		return nil, err
+	}
+
+	return data.Event, nil
+}
+
+// SleepEventsResponse holds the response from the sleep events API
+type SleepEventsResponse struct {
+	Events []SleepEventData `json:"events"`
+}
+
+// SleepEventData represents a sleep event from the Nanit API
+type SleepEventData struct {
+	Key       string `json:"key"`
+	Time      string `json:"time"`
+	BeginTS   string `json:"begin_ts"`
+	EndTS     string `json:"end_ts"`
+	BabyUID   string `json:"baby_uid"`
+	CameraUID string `json:"camera_uid"`
+	UID       string `json:"uid"`
+}
+
+// FetchSleepEvents fetches sleep events for a baby
+func (c *NanitClient) FetchSleepEvents(babyUID string) ([]SleepEventData, error) {
+	req, reqErr := http.NewRequest("GET", fmt.Sprintf("https://api.nanit.com/babies/%s/events", babyUID), nil)
+	if reqErr != nil {
+		return nil, fmt.Errorf("unable to create request: %w", reqErr)
+	}
+
+	data := new(SleepEventsResponse)
+	err := c.TryFetchAuthorized(req, data)
+	if err != nil {
+		return nil, err
+	}
+
+	return data.Events, nil
+}
+
+// SleepStatsResponse holds the response from the sleep stats API
+type SleepStatsResponse struct {
+	States        []SleepState `json:"states"`
+	SleepTime     int          `json:"sleep_time"`
+	AwakeTime     int          `json:"awake_time"`
+	TimesWokeUp   int          `json:"times_woke_up"`
+	Interventions int          `json:"interventions"`
+}
+
+// SleepState represents a single sleep state entry
+type SleepState struct {
+	State     string `json:"state"`
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+}
+
+// FetchSleepStats fetches the latest sleep statistics for a baby
+func (c *NanitClient) FetchSleepStats(babyUID string) (*SleepStatsResponse, error) {
+	req, reqErr := http.NewRequest("GET", fmt.Sprintf("https://api.nanit.com/babies/%s/stats/latest", babyUID), nil)
+	if reqErr != nil {
+		return nil, fmt.Errorf("unable to create request: %w", reqErr)
+	}
+
+	data := new(SleepStatsResponse)
+	err := c.TryFetchAuthorized(req, data)
+	if err != nil {
+		return nil, err
+	}
+
+	return data, nil
 }

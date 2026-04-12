@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/indiefan/home_assistant_nanit/pkg/client"
 	"github.com/indiefan/home_assistant_nanit/pkg/message"
 	"github.com/indiefan/home_assistant_nanit/pkg/mqtt"
+	"github.com/indiefan/home_assistant_nanit/pkg/notification"
 	"github.com/indiefan/home_assistant_nanit/pkg/rtmpserver"
 	"github.com/indiefan/home_assistant_nanit/pkg/session"
 	"github.com/indiefan/home_assistant_nanit/pkg/utils"
@@ -111,6 +113,33 @@ func (app *App) Run(ctx utils.GracefulContext) {
 
 		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
 			app.MQTTConnection.Run(app.BabyStateManager, childCtx)
+		})
+	}
+
+	// Notification polling
+	if app.Opts.Notifications.Enabled && app.MQTTConnection != nil {
+		restAdapter := notification.NewRestClientAdapter(app.RestClient)
+		publisher := notification.NewPublisher(app.MQTTConnection, app.MQTTConnection.Opts.TopicPrefix)
+		notifManager := notification.NewManager(restAdapter, publisher, notification.ManagerOpts{
+			PollInterval:           app.Opts.Notifications.PollInterval,
+			Jitter:                 app.Opts.Notifications.Jitter,
+			MaxBackoff:             app.Opts.Notifications.MaxBackoff,
+			EnableSleepTracking:    app.Opts.Notifications.EnableSleepTracking,
+			SleepEventPollInterval: app.Opts.Notifications.SleepEventPollInterval,
+			StatsPollInterval:      app.Opts.Notifications.StatsPollInterval,
+		})
+
+		for _, babyInfo := range app.SessionStore.Session.Babies {
+			notifManager.RegisterBaby(babyInfo.UID)
+		}
+
+		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
+			notifCtx, cancel := context.WithCancel(context.Background())
+			go func() {
+				<-childCtx.Done()
+				cancel()
+			}()
+			notifManager.Run(notifCtx)
 		})
 	}
 
