@@ -196,3 +196,81 @@ func (app *App) sendStandbyCommandWithReset(babyUID string, standbyState bool) {
 		}
 	}
 }
+
+// sendBrightnessCommand sends a brightness setting to the camera
+func sendBrightnessCommand(brightness int32, conn *client.WebsocketConnection) {
+	conn.SendRequest(client.RequestType_PUT_SETTINGS, &client.Request{
+		Settings: &client.Settings{
+			Brightness: &brightness,
+		},
+	})
+}
+
+func (app *App) sendBrightnessCommandRouted(babyUID string, brightness int32) {
+	conn := app.getBabyConnection(babyUID)
+	if conn == nil {
+		log.Warn().Str("baby_uid", babyUID).Msg("No active connection for baby, cannot send brightness command")
+		return
+	}
+	sendBrightnessCommand(brightness, conn)
+}
+
+// sendPlaybackCommand sends a playback command (start/stop) to the camera
+func sendPlaybackCommand(action string, soundtrack string, duration int32, conn *client.WebsocketConnection) {
+	var status client.Playback_Status
+	switch action {
+	case "start":
+		status = client.Playback_STARTED
+	case "stop":
+		status = client.Playback_STOPPED
+	default:
+		log.Warn().Str("action", action).Msg("Unknown playback action")
+		return
+	}
+
+	req := &client.Request{
+		Playback: &client.Playback{
+			Status: &status,
+		},
+	}
+
+	if action == "start" && soundtrack != "" {
+		storage := client.SoundtrackStorage_FACTORY
+		req.Playback.Soundtrack = &client.Soundtrack{
+			Filename: &soundtrack,
+			Storage:  &storage,
+		}
+		if duration > 0 {
+			req.Playback.Duration = &duration
+		}
+	}
+
+	conn.SendRequest(client.RequestType_PUT_PLAYBACK, req)
+}
+
+func (app *App) sendPlaybackCommandRouted(babyUID string, action string, soundtrack string, duration int32) {
+	conn := app.getBabyConnection(babyUID)
+	if conn == nil {
+		log.Warn().Str("baby_uid", babyUID).Msg("No active connection for baby, cannot send playback command")
+		return
+	}
+	sendPlaybackCommand(action, soundtrack, duration, conn)
+}
+
+// sendVolumeCommand sends a volume setting to the camera
+func sendVolumeCommand(volume int32, conn *client.WebsocketConnection) {
+	conn.SendRequest(client.RequestType_PUT_SETTINGS, &client.Request{
+		Settings: &client.Settings{
+			Volume: &volume,
+		},
+	})
+}
+
+func (app *App) sendVolumeCommandRouted(babyUID string, volume int32) {
+	conn := app.getBabyConnection(babyUID)
+	if conn == nil {
+		log.Warn().Str("baby_uid", babyUID).Msg("No active connection for baby, cannot send volume command")
+		return
+	}
+	sendVolumeCommand(volume, conn)
+}

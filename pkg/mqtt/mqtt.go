@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -13,14 +14,20 @@ import (
 
 type SendLightCommandHandler func(babyUID string, nightLightState bool)
 type SendStandbyCommandHandler func(babyUID string, standbyState bool)
+type SendBrightnessCommandHandler func(babyUID string, brightness int32)
+type SendPlaybackCommandHandler func(babyUID string, action string, soundtrack string, duration int32)
+type SendVolumeCommandHandler func(babyUID string, volume int32)
 
 // Connection - MQTT context
 type Connection struct {
-	Opts                      Opts
-	StateManager              *baby.StateManager
-	client                    MQTT.Client
-	sendLightCommandHandler   SendLightCommandHandler
-	sendStandbyCommandHandler SendStandbyCommandHandler
+	Opts                         Opts
+	StateManager                 *baby.StateManager
+	client                       MQTT.Client
+	sendLightCommandHandler      SendLightCommandHandler
+	sendStandbyCommandHandler    SendStandbyCommandHandler
+	sendBrightnessCommandHandler SendBrightnessCommandHandler
+	sendPlaybackCommandHandler   SendPlaybackCommandHandler
+	sendVolumeCommandHandler     SendVolumeCommandHandler
 }
 
 // NewConnection - constructor
@@ -60,79 +67,157 @@ func (conn *Connection) RegisterLightHandler(sendLightCommandHandler SendLightCo
 	conn.sendLightCommandHandler = sendLightCommandHandler
 }
 
+func (conn *Connection) RegisterStandbyHandler(sendStandbyCommandHandler SendStandbyCommandHandler) {
+	conn.sendStandbyCommandHandler = sendStandbyCommandHandler
+}
+
+func (conn *Connection) RegisterBrightnessHandler(handler SendBrightnessCommandHandler) {
+	conn.sendBrightnessCommandHandler = handler
+}
+
+func (conn *Connection) RegisterPlaybackHandler(handler SendPlaybackCommandHandler) {
+	conn.sendPlaybackCommandHandler = handler
+}
+
+func (conn *Connection) RegisterVolumeHandler(handler SendVolumeCommandHandler) {
+	conn.sendVolumeCommandHandler = handler
+}
+
 func (conn *Connection) subscribeToLightCommand() {
 	commandTopic := fmt.Sprintf("%v/babies/+/night_light/switch", conn.Opts.TopicPrefix)
-	log.Debug().
-		Str("topic", commandTopic).
-		Msg("Subscribing to command topic")
+	log.Debug().Str("topic", commandTopic).Msg("Subscribing to command topic")
 
-	lightMessageHandler := func(mqttConn MQTT.Client, msg MQTT.Message) {
-		// Extract baby UID from topic
-		parts := strings.Split(msg.Topic(), "/")
-		if len(parts) < 4 {
-			log.Error().Str("topic", msg.Topic()).Msg("Invalid command topic format")
+	handler := func(_ MQTT.Client, msg MQTT.Message) {
+		babyUID := extractBabyUID(msg.Topic())
+		if babyUID == "" {
 			return
 		}
 
-		babyUID := parts[2]
-
-		// Validate baby UID
-		baby.EnsureValidBabyUID(babyUID)
-
 		enabled := string(msg.Payload()) == "true"
-		log.Debug().
-			Str("baby", babyUID).
-			Bool("enabled", enabled).
-			Str("payload", string(msg.Payload())).
-			Msg("Received light command")
+		log.Debug().Str("baby", babyUID).Bool("enabled", enabled).Msg("Received light command")
 
 		if conn.sendLightCommandHandler != nil {
 			conn.sendLightCommandHandler(babyUID, enabled)
 		}
 	}
 
-	if token := conn.client.Subscribe(commandTopic, 0, lightMessageHandler); token.Wait() && token.Error() != nil {
+	if token := conn.client.Subscribe(commandTopic, 0, handler); token.Wait() && token.Error() != nil {
 		log.Error().Err(token.Error()).Str("topic", commandTopic).Msg("Failed to subscribe to command topic")
 	}
 }
 
-func (conn *Connection) RegisterStandbyHandler(sendStandbyCommandHandler SendStandbyCommandHandler) {
-	conn.sendStandbyCommandHandler = sendStandbyCommandHandler
-}
-
 func (conn *Connection) subscribeToStandbyCommand() {
 	commandTopic := fmt.Sprintf("%v/babies/+/standby/switch", conn.Opts.TopicPrefix)
-	log.Debug().
-		Str("topic", commandTopic).
-		Msg("Subscribing to command topic")
+	log.Debug().Str("topic", commandTopic).Msg("Subscribing to command topic")
 
-	standbyMessageHandler := func(mqttConn MQTT.Client, msg MQTT.Message) {
-		// Extract baby UID from topic
-		parts := strings.Split(msg.Topic(), "/")
-		if len(parts) < 4 {
-			log.Error().Str("topic", msg.Topic()).Msg("Invalid command topic format")
+	handler := func(_ MQTT.Client, msg MQTT.Message) {
+		babyUID := extractBabyUID(msg.Topic())
+		if babyUID == "" {
 			return
 		}
 
-		babyUID := parts[2]
-
-		// Validate baby UID
-		baby.EnsureValidBabyUID(babyUID)
-
 		enabled := string(msg.Payload()) == "true"
-		log.Debug().
-			Str("baby", babyUID).
-			Bool("enabled", enabled).
-			Str("payload", string(msg.Payload())).
-			Msg("Received standby command")
+		log.Debug().Str("baby", babyUID).Bool("enabled", enabled).Msg("Received standby command")
 
 		if conn.sendStandbyCommandHandler != nil {
 			conn.sendStandbyCommandHandler(babyUID, enabled)
 		}
 	}
 
-	if token := conn.client.Subscribe(commandTopic, 0, standbyMessageHandler); token.Wait() && token.Error() != nil {
+	if token := conn.client.Subscribe(commandTopic, 0, handler); token.Wait() && token.Error() != nil {
 		log.Error().Err(token.Error()).Str("topic", commandTopic).Msg("Failed to subscribe to command topic")
+	}
+}
+
+func (conn *Connection) subscribeToBrightnessCommand() {
+	commandTopic := fmt.Sprintf("%v/babies/+/night_light/brightness", conn.Opts.TopicPrefix)
+	log.Debug().Str("topic", commandTopic).Msg("Subscribing to brightness command topic")
+
+	handler := func(_ MQTT.Client, msg MQTT.Message) {
+		babyUID := extractBabyUID(msg.Topic())
+		if babyUID == "" {
+			return
+		}
+
+		var payload struct {
+			Brightness int32 `json:"brightness"`
+		}
+		if err := json.Unmarshal(msg.Payload(), &payload); err != nil {
+			log.Error().Err(err).Str("payload", string(msg.Payload())).Msg("Invalid brightness payload")
+			return
+		}
+
+		log.Debug().Str("baby", babyUID).Int32("brightness", payload.Brightness).Msg("Received brightness command")
+
+		if conn.sendBrightnessCommandHandler != nil {
+			conn.sendBrightnessCommandHandler(babyUID, payload.Brightness)
+		}
+	}
+
+	if token := conn.client.Subscribe(commandTopic, 0, handler); token.Wait() && token.Error() != nil {
+		log.Error().Err(token.Error()).Str("topic", commandTopic).Msg("Failed to subscribe to brightness command topic")
+	}
+}
+
+func (conn *Connection) subscribeToPlaybackCommand() {
+	commandTopic := fmt.Sprintf("%v/babies/+/playback", conn.Opts.TopicPrefix)
+	log.Debug().Str("topic", commandTopic).Msg("Subscribing to playback command topic")
+
+	handler := func(_ MQTT.Client, msg MQTT.Message) {
+		babyUID := extractBabyUID(msg.Topic())
+		if babyUID == "" {
+			return
+		}
+
+		var payload struct {
+			Action     string `json:"action"`
+			Soundtrack string `json:"soundtrack"`
+			Duration   int32  `json:"duration"`
+		}
+		if err := json.Unmarshal(msg.Payload(), &payload); err != nil {
+			log.Error().Err(err).Str("payload", string(msg.Payload())).Msg("Invalid playback payload")
+			return
+		}
+
+		log.Debug().Str("baby", babyUID).Str("action", payload.Action).Str("soundtrack", payload.Soundtrack).Msg("Received playback command")
+
+		if conn.sendPlaybackCommandHandler != nil {
+			conn.sendPlaybackCommandHandler(babyUID, payload.Action, payload.Soundtrack, payload.Duration)
+		}
+	}
+
+	if token := conn.client.Subscribe(commandTopic, 0, handler); token.Wait() && token.Error() != nil {
+		log.Error().Err(token.Error()).Str("topic", commandTopic).Msg("Failed to subscribe to playback command topic")
+	}
+}
+
+func (conn *Connection) subscribeToVolumeCommand() {
+	commandTopic := fmt.Sprintf("%v/babies/+/volume", conn.Opts.TopicPrefix)
+	log.Debug().Str("topic", commandTopic).Msg("Subscribing to volume command topic")
+
+	handler := func(_ MQTT.Client, msg MQTT.Message) {
+		babyUID := extractBabyUID(msg.Topic())
+		if babyUID == "" {
+			return
+		}
+
+		var payload struct {
+			Volume int32 `json:"volume"`
+		}
+		if err := json.Unmarshal(msg.Payload(), &payload); err != nil {
+			log.Error().Err(err).Str("payload", string(msg.Payload())).Msg("Invalid volume payload")
+			return
+		}
+
+		log.Debug().Str("baby", babyUID).Int32("volume", payload.Volume).Msg("Received volume command")
+
+		if conn.sendVolumeCommandHandler != nil {
+			conn.sendVolumeCommandHandler(babyUID, payload.Volume)
+		}
+	}
+
+	if token := conn.client.Subscribe(commandTopic, 0, handler); token.Wait() && token.Error() != nil {
+		log.Error().Err(token.Error()).Str("topic", commandTopic).Msg("Failed to subscribe to volume command topic")
 	}
 }
 
@@ -147,6 +232,18 @@ func (conn *Connection) Publish(topic string, payload interface{}) {
 // GetClient - returns the underlying MQTT client
 func (conn *Connection) GetClient() MQTT.Client {
 	return conn.client
+}
+
+// extractBabyUID extracts the baby UID from an MQTT topic of the form prefix/babies/{uid}/...
+func extractBabyUID(topic string) string {
+	parts := strings.Split(topic, "/")
+	if len(parts) < 3 {
+		log.Error().Str("topic", topic).Msg("Invalid command topic format")
+		return ""
+	}
+	babyUID := parts[2]
+	baby.EnsureValidBabyUID(babyUID)
+	return babyUID
 }
 
 func runMqtt(conn *Connection, attempt utils.AttemptContext) {
@@ -179,9 +276,12 @@ func runMqtt(conn *Connection, attempt utils.AttemptContext) {
 		}
 	})
 
-	// Subscribe to accept light mqtt messages
+	// Subscribe to command topics
 	conn.subscribeToLightCommand()
 	conn.subscribeToStandbyCommand()
+	conn.subscribeToBrightnessCommand()
+	conn.subscribeToPlaybackCommand()
+	conn.subscribeToVolumeCommand()
 
 	// Wait until interrupt signal is received
 	<-attempt.Done()

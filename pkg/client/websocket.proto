@@ -169,6 +169,7 @@ message Settings {
   optional WifiBand wifiBand = 18;
 
   optional bool micMuteOn = 20;
+  optional int32 brightness = 24;
 }
 
 message Status {
@@ -187,6 +188,16 @@ message Status {
   optional string hardwareVersion = 7;
 }
 
+enum SoundtrackStorage {
+  FACTORY = 0;
+  USER = 1;
+}
+
+message Soundtrack {
+  optional string filename = 1;
+  optional SoundtrackStorage storage = 2;
+}
+
 message Playback {
   enum Status {
     STARTED = 0;
@@ -194,6 +205,8 @@ message Playback {
   }
 
   required Status status = 1;
+  optional int32 duration = 2;
+  optional Soundtrack soundtrack = 3;
 }
 
 message Stream {

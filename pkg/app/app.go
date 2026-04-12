@@ -90,6 +90,15 @@ func (app *App) Run(ctx utils.GracefulContext) {
 		app.MQTTConnection.RegisterStandbyHandler(func(babyUID string, enabled bool) {
 			app.sendStandbyCommandWithReset(babyUID, enabled)
 		})
+		app.MQTTConnection.RegisterBrightnessHandler(func(babyUID string, brightness int32) {
+			app.sendBrightnessCommandRouted(babyUID, brightness)
+		})
+		app.MQTTConnection.RegisterPlaybackHandler(func(babyUID string, action string, soundtrack string, duration int32) {
+			app.sendPlaybackCommandRouted(babyUID, action, soundtrack, duration)
+		})
+		app.MQTTConnection.RegisterVolumeHandler(func(babyUID string, volume int32) {
+			app.sendVolumeCommandRouted(babyUID, volume)
+		})
 
 		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
 			app.MQTTConnection.Run(app.BabyStateManager, childCtx)
